@@ -1,4 +1,4 @@
-package io.github.SionCollective.sidebar;
+package io.github.halcyon2026928.sidebar;
 
 import org.xmlpull.v1.XmlPullParser;
 
