@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'com.sidebar.vip'
+    namespace 'io.github.SionCollective.sidebar'
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.sidebar.vip"
+        applicationId "io.github.SionCollective.sidebar"
         minSdk 21
         targetSdk 34
         versionCode 11

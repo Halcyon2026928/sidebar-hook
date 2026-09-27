@@ -1,4 +1,4 @@
-package com.sidebar.vip;
+package io.github.SionCollective.sidebar;
 
 import org.xmlpull.v1.XmlPullParser;
 
