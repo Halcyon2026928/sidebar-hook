@@ -11,6 +11,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
+@SuppressWarnings("none")
 public class MainHook implements IXposedHookLoadPackage {
 
     private static final String TARGET_PACKAGE = "com.coloros.smartsidebar";
@@ -24,6 +25,7 @@ public class MainHook implements IXposedHookLoadPackage {
             "com.oplus.smartsidebar.panelview.data.ViewType";
 
     @Override
+    @SuppressWarnings("SpellCheckingInspection")
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGE.equals(lpparam.packageName)) {
             return;
