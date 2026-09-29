@@ -52,9 +52,19 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * 旧版（GT8 / ColorOS 13）：n.u(XmlPullParser, List)
+     * 新版（ColorOS 17）：读取方法改为 n.t(XmlPullParser, List)，内部有 list.size() < 20 限制
+     * 两个签名都尝试 hook，哪个存在就用哪个。
+     */
     private void hookReadUserBeans(ClassLoader classLoader) {
+        hookReadMethod(classLoader, "u");
+        hookReadMethod(classLoader, "t");
+    }
+
+    private void hookReadMethod(ClassLoader classLoader, final String methodName) {
         try {
-            XposedHelpers.findAndHookMethod(EDGE_PANEL_FILE_UTIL, classLoader, "u",
+            XposedHelpers.findAndHookMethod(EDGE_PANEL_FILE_UTIL, classLoader, methodName,
                     XmlPullParser.class, List.class,
                     new XC_MethodHook() {
                         private List<?> originalList;
@@ -83,9 +93,9 @@ public class MainHook implements IXposedHookLoadPackage {
                             fakeList = null;
                         }
                     });
-            XposedBridge.log("[sidebar-hook] readUserBeans hooked");
+            XposedBridge.log("[sidebar-hook] readUserBeans hooked: n." + methodName);
         } catch (Throwable t) {
-            XposedBridge.log("[sidebar-hook] hook readUserBeans failed: " + t);
+            XposedBridge.log("[sidebar-hook] hook n." + methodName + " not available: " + t);
         }
     }
 
