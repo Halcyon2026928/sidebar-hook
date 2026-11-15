@@ -1,6 +1,6 @@
 id=io.github.halcyon2026928.sidebar
 name=sidebar
-version=v2.0.1
-versionCode=11
+version=v2.2.0
+versionCode=14
 author=halcyon2026928
 description=解除智能侧边栏最多添加20个应用的限制，勾选智能侧边栏作用域即生效
