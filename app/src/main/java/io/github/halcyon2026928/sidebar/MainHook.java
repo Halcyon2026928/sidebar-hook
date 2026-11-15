@@ -175,7 +175,12 @@ public class MainHook implements IXposedHookLoadPackage {
                     Object real = param.getObjectExtra("sidebar_real_list");
                     Object collected = param.args.length > 1 ? param.args[1] : null;
                     if (real instanceof List && collected instanceof List) {
+                        int count = ((List<?>) collected).size();
                         ((List<Object>) real).addAll((List<Object>) collected);
+                        if (count > 20) {
+                            XposedBridge.log("[sidebar-hook] read " + count
+                                    + " entries, bypassed the 20 limit");
+                        }
                     }
                 }
             });
