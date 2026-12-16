@@ -1,0 +1,7 @@
+minApiVersion=102
+targetApiVersion=102
+staticScope=true
+name=Edge Panel
+description=解除智能侧边栏最多添加20个应用的限制
+
+
