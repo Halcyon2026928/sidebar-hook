@@ -2,6 +2,7 @@ package io.github.halcyon2026928.sidebar;
 
 import android.util.Log;
 
+import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlSerializer;
 
 import java.io.File;
@@ -10,6 +11,7 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -27,18 +29,24 @@ import io.github.libxposed.api.XposedModuleInterface;
  *   17.11.2：           com.oplus.smartsidebar.utils.o#t(XmlPullParser, List)
  *   17.13.0：           com.oplus.smartsidebar.utils.EdgePanelFileUtil#i(XmlPullParser, ArrayList)
  * 所以按“方法签名特征”定位，不依赖混淆后的类名/方法名；
- * 17.13.0 起参数类型由 List 变成具体 ArrayList，比对时按“任意 List 实现”放宽。
+ * 17.13.0 起参数类型由 List 变成具体 ArrayList，比对时按“任意 Collection 实现”放宽。
  *
- * 特征（各版本一致，均为 public 方法）：
- *   (FileOutputStream, List, int) -> XmlSerializer   写用户列表 XML
- *   (XmlPullParser, List)         -> int             解析 XML，内部有 list.size() < 20 截断
- *   (File, List)                  -> int             从文件读取
- *   (FileInputStream, List)       -> int             从流读取，直接转调上面的解析方法
+ * 两条特征通道（先强后弱，任一命中即挂钩）：
+ *   A 流读取通道：(FileInputStream, Collection)->int
+ *      且同族还有 (File, Collection)->int 或 (FileOutputStream, Collection, int)->XmlSerializer
+ *      命中就 hook 流读取方法——它把调用方的列表原样交给解析方法。
+ *   B 解析通道（新增）：(XmlPullParser, Collection)->int
+ *      且同族还有写 XML / 读文件的方法，证明这是持久化工具类。
+ *      用于未来版本删掉流读取层、或类移出 utils 包时仍能定位。
+ * 两条通道同时挂（A 挂流读取，B 挂解析），嵌套调用时逐层替换再逐层合并，
+ * 真实列表拿到的条目和顺序都不变，等于给两个入口都上了保险。
+ * 做法一致：把传入的列表换成 size() 恒为 0 的收集列表，
+ * 让解析方法里的 size() < 20 永远成立，返回后再把内容合并回真实列表。
  *
- * 做法：锁定同时具备 (FileInputStream,List) 与 (File,List)/(FileOutputStream,List,int)
- * 的类，然后 hook 流读取方法。流读取方法会把调用方传进来的 List 原样交给解析方法，
- * 因此换成一个 size() 恒为 0 的列表，就能让解析方法里的 size() < 20 永远成立，
- * 超限条目全部读进来，方法返回后再合并回真实列表。
+ * 扫描范围：com.oplus.smartsidebar 全包。
+ *   - utils 包内所有类都检查（历史版本都在这里）；
+ *   - 其他包里只检查“短名类”（类名末段 <= 4，混淆产物通常是 n/o/a1 这种），
+ *     避免全量反射拖慢侧边栏启动。
  *
  * 另外两处（17.13.0）：
  *   UserPanelView#c(String) 是 canAdd：o0.size() < 20 && !V()，只去掉数量判断，
@@ -136,7 +144,7 @@ public final class MainHook extends XposedModule {
                 }
                 Class<?> clazz = (Class<?>) result;
                 String name = clazz.getName();
-                if (name.startsWith(APP_PACKAGE_PREFIX) && name.contains(".utils")) {
+                if (shouldInspectClass(name)) {
                     inspectFileUtilClass(clazz);
                 }
                 return result;
@@ -156,29 +164,79 @@ public final class MainHook extends XposedModule {
     }
 
     /**
-     * 结构判定 + 挂钩。要求同时具备：
-     *   (FileInputStream, List) -> int          流读取
-     *   (File, List) -> int 或 (FileOutputStream, List, int) -> XmlSerializer
+     * 结构判定 + 挂钩。
+     * A 通道要求同时具备：
+     *   (FileInputStream, Collection) -> int          流读取
+     *   (File, Collection) -> int 或 (FileOutputStream, Collection, int) -> XmlSerializer
+     * B 通道要求同时具备：
+     *   (XmlPullParser, Collection) -> int            解析 XML，内部有 size() < 20 截断
+     *   (File/FileInputStream, Collection) -> int 或 (FileOutputStream, Collection, int) -> XmlSerializer
      * 这几组签名同时出现，基本只有 EdgePanelFileUtil 能满足。
      */
     private void inspectFileUtilClass(Class<?> clazz) {
         IN_INSPECT.set(Boolean.TRUE);
         try {
-            Method readStream = findMethod(clazz, "int", FileInputStream.class, List.class);
-            if (readStream == null) {
-                return;
-            }
-            Method readFile = findMethod(clazz, "int", File.class, List.class);
+            Method readStream = findMethod(clazz, "int", FileInputStream.class, Collection.class);
+            Method readFile = findMethod(clazz, "int", File.class, Collection.class);
             Method buildXml = findMethod(clazz, XmlSerializer.class.getName(),
-                    FileOutputStream.class, List.class, int.class);
-            if (readFile == null && buildXml == null) {
-                return;
+                    FileOutputStream.class, Collection.class, int.class);
+            Method parseXml = findMethod(clazz, "int", XmlPullParser.class, Collection.class);
+
+            boolean isFileContainer = readFile != null || buildXml != null;
+            if (isFileContainer && readStream != null) {
+                // A 通道：流读取入口
+                hookReadStream(readStream);
             }
-            hookReadStream(readStream);
+            if (isFileContainer && parseXml != null) {
+                // B 通道：解析入口，和 A 同时挂也不冲突——
+                // 外层把真实列表换成零尺寸列表，内层再换一次，返回后逐层合并回去
+                hookParse(parseXml);
+            }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "inspect " + clazz.getName() + " failed", t);
         } finally {
             IN_INSPECT.remove();
+        }
+    }
+
+    /** utils 包全扫；其他包只扫混淆短名类，控制启动开销。 */
+    private static boolean shouldInspectClass(String name) {
+        if (!name.startsWith(APP_PACKAGE_PREFIX)) {
+            return false;
+        }
+        if (name.contains(".utils")) {
+            return true;
+        }
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && name.length() - dot - 1 <= 4;
+    }
+
+    /**
+     * size() 恒为 0 的收集列表：骗过解析方法里的 size() < 20 判断。
+     * realCount 记录真正收进来的条目数，供日志使用（size() 已被改写）。
+     * addAll 逐条 add，这样嵌套一层 ZeroSizeList 时计数也不会丢。
+     */
+    private static final class ZeroSizeList extends ArrayList<Object> {
+        int realCount;
+
+        @Override
+        public int size() {
+            return 0;
+        }
+
+        @Override
+        public boolean add(Object o) {
+            realCount++;
+            return super.add(o);
+        }
+
+        @Override
+        public boolean addAll(Collection<?> c) {
+            boolean changed = false;
+            for (Object o : c) {
+                changed |= add(o);
+            }
+            return changed;
         }
     }
 
@@ -193,22 +251,17 @@ public final class MainHook extends XposedModule {
             hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         List<Object> args = new ArrayList<>(chain.getArgs());
-                        if (args.size() < 2 || !(args.get(1) instanceof List)) {
+                        if (args.size() < 2 || !(args.get(1) instanceof Collection)) {
                             return chain.proceed();
                         }
                         // 保存真实列表，换成 size() 恒为 0 的收集列表
                         @SuppressWarnings("unchecked")
-                        List<Object> real = (List<Object>) args.get(1);
-                        List<Object> collector = new ArrayList<Object>() {
-                            @Override
-                            public int size() {
-                                return 0;
-                            }
-                        };
+                        Collection<Object> real = (Collection<Object>) args.get(1);
+                        ZeroSizeList collector = new ZeroSizeList();
                         Object[] newArgs = args.toArray(new Object[0]);
                         newArgs[1] = collector;
                         Object result = chain.proceed(newArgs);
-                        int count = collector.size();
+                        int count = collector.realCount;
                         real.addAll(collector);
                         if (count > 20) {
                             log(Log.INFO, TAG, "read " + count
@@ -223,6 +276,49 @@ public final class MainHook extends XposedModule {
                 HOOKED_METHOD_KEYS.remove(key);
             }
             log(Log.ERROR, TAG, "hook read method failed", t);
+        }
+    }
+
+    /**
+     * B 通道：直接接管 (XmlPullParser, Collection) -> int 解析方法。
+     * 与 A 通道同时安装：外层流读取把真实列表换成零尺寸列表交给解析方法，
+     * 这里再换一次，返回后依次合并，条目只加一次。
+     */
+    private void hookParse(final Method method) {
+        String key = method.getDeclaringClass().getName() + "#" + method.getName();
+        synchronized (HOOKED_METHOD_KEYS) {
+            if (!HOOKED_METHOD_KEYS.add(key)) {
+                return;
+            }
+        }
+        try {
+            hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        List<Object> args = new ArrayList<>(chain.getArgs());
+                        if (args.size() < 2 || !(args.get(1) instanceof Collection)) {
+                            return chain.proceed();
+                        }
+                        @SuppressWarnings("unchecked")
+                        Collection<Object> real = (Collection<Object>) args.get(1);
+                        ZeroSizeList collector = new ZeroSizeList();
+                        Object[] newArgs = args.toArray(new Object[0]);
+                        newArgs[1] = collector;
+                        Object result = chain.proceed(newArgs);
+                        int count = collector.realCount;
+                        real.addAll(collector);
+                        if (count > 0) {
+                            log(Log.INFO, TAG, "parsed " + count
+                                    + " entries, bypassed the 20 limit");
+                        }
+                        return result;
+                    });
+            log(Log.INFO, TAG, "feature matched, parse hook -> "
+                    + method.getDeclaringClass().getName() + "#" + method.getName() + "(XmlPullParser, ...)");
+        } catch (Throwable t) {
+            synchronized (HOOKED_METHOD_KEYS) {
+                HOOKED_METHOD_KEYS.remove(key);
+            }
+            log(Log.ERROR, TAG, "hook parse method failed", t);
         }
     }
 
@@ -605,8 +701,9 @@ public final class MainHook extends XposedModule {
 
     /**
      * 按“返回类型 + 参数类型”精确匹配方法，绕开混淆后的方法名。
-     * 参数写成 List.class 时按“任意 List 实现”放宽匹配：
-     * 17.13.0 起这些方法的形参从 List 变成了具体 ArrayList。
+     * 参数写成 Collection.class（或 List.class）时按“任意 Collection 实现”放宽匹配：
+     * 17.13.0 起这些方法的形参从 List 变成了具体 ArrayList，
+     * 未来也可能变成 Collection 这类抽象类型。
      */
     private static Method findMethod(Class<?> clazz, String returnType, Class<?>... params) {
         try {
@@ -621,8 +718,8 @@ public final class MainHook extends XposedModule {
                 boolean match = true;
                 for (int i = 0; i < params.length; i++) {
                     Class<?> want = params[i];
-                    if (want == List.class) {
-                        if (!List.class.isAssignableFrom(actual[i])) {
+                    if (Collection.class.isAssignableFrom(want)) {
+                        if (!Collection.class.isAssignableFrom(actual[i])) {
                             match = false;
                             break;
                         }
